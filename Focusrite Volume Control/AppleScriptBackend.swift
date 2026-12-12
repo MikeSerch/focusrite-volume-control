@@ -141,14 +141,17 @@ class AppleScriptBackend: VolumeBackend {
         // AX writes in this process avoid launching osascript and routing every
         // key press through System Events. Keep the established script as a
         // fallback when FC2 changes its accessibility tree or is starting up.
-        if AXIsProcessTrusted(), isFC2Verified {
+        func nativeWrite() async -> Double? {
+            guard AXIsProcessTrusted(), isFC2Verified else { return nil }
             do {
                 return try await fastPlaybackWriter.write(db, ensureDirectMonitor: ensureDirectMonitor)
             } catch {
                 fastPlaybackWriter.invalidate()
                 logger.debug("Native AX write unavailable: \(error.localizedDescription, privacy: .public)")
+                return nil
             }
         }
+        if let value = await nativeWrite() { return value }
 
         let script = """
         tell application "System Events"
@@ -166,6 +169,9 @@ class AppleScriptBackend: VolumeBackend {
         """
         do {
             try await ensureReady()
+            // The legacy script only knows the old layout; the native path
+            // also reaches FC2 1.1232's nested Mixer > Direct controls.
+            if let value = await nativeWrite() { return value }
             guard let value = parseDbValue(try await runOsascript(script)) else {
                 throw VolumeBackendError.appleScriptError("Invalid playback volume response")
             }
@@ -174,6 +180,7 @@ class AppleScriptBackend: VolumeBackend {
             // FC2 may have changed tabs or relaunched since the last successful write.
             isFC2Verified = false
             try await ensureReady()
+            if let value = await nativeWrite() { return value }
             guard let value = parseDbValue(try await runOsascript(script)) else {
                 throw VolumeBackendError.appleScriptError("Invalid playback volume response")
             }
